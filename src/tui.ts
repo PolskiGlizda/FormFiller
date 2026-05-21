@@ -1,0 +1,247 @@
+type Status = "waiting" | "filling" | "done" | "submitted" | "failed";
+type ProgressState = { current: number; total: number; status: Status; label: string };
+type Answer        = { label: string; value: string };
+
+const ESC = "\x1b";
+const c = {
+  reset:       `${ESC}[0m`,
+  bold:        `${ESC}[1m`,
+  dim:         `${ESC}[2m`,
+  red:         `${ESC}[31m`,
+  green:       `${ESC}[32m`,
+  yellow:      `${ESC}[33m`,
+  cyan:        `${ESC}[36m`,
+  white:       `${ESC}[37m`,
+  brightGreen: `${ESC}[92m`,
+  brightRed:   `${ESC}[91m`,
+} as const;
+
+// ── Plain-text helpers (no ANSI) ───────────────────────────────────────────
+
+// Fit string to exactly `width` plain-text chars
+function fit(s: string, width: number): string {
+  s = s.replace(/\s+/g, " ").trim();
+  if (s.length > width) return s.slice(0, width - 1) + "…";
+  return s.padEnd(width);
+}
+
+function clamp(n: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, n));
+}
+
+// Colored cell: plain text padded/truncated to `width`, wrapped in one color
+function cell(s: string, width: number, color = ""): string {
+  const plain = fit(s, width);
+  return color ? `${color}${plain}${c.reset}` : plain;
+}
+
+// ── Bar (dual-color, known width) ─────────────────────────────────────────
+
+function barFgColor(status: Status): string {
+  if (status === "submitted") return c.green;
+  if (status === "done")      return c.yellow;
+  if (status === "failed")    return c.red;
+  if (status === "filling")   return c.cyan;
+  return c.dim;
+}
+
+function renderBar(current: number, total: number, status: Status, width: number): string {
+  const filled = total ? Math.round((current / total) * width) : 0;
+  return barFgColor(status) + "█".repeat(filled) + c.dim + "░".repeat(width - filled) + c.reset;
+  // Visual width = filled + (width - filled) = width ✓
+}
+
+// ── Status text ───────────────────────────────────────────────────────────
+
+function statusText(s: ProgressState): string {
+  if (s.status === "waiting")   return "waiting";
+  if (s.status === "done")      return "✓ not sent";
+  if (s.status === "submitted") return "✓ submitted";
+  if (s.status === "failed")    return "✗ failed";
+  return s.label.replace(/\s+/g, " ").trim();
+}
+
+function statusColor(s: ProgressState): string {
+  if (s.status === "done")      return c.yellow;
+  if (s.status === "submitted") return c.green;
+  if (s.status === "failed")    return c.red;
+  return c.dim;
+}
+
+function valueColor(v: string): string {
+  if (v === "zdecydowanie tak") return c.brightGreen;
+  if (v === "raczej tak")       return c.green;
+  if (v === "raczej nie")       return c.yellow;
+  if (v === "zdecydowanie nie") return c.brightRed;
+  return c.cyan;
+}
+
+// ── Line builders ─────────────────────────────────────────────────────────
+
+// Left panel: one line per submission of exactly `w` visible chars
+// Layout: cursor(1) space(1) id(3) space(1) [(1) bar(barW) ](1) space(1) pct(4) space(1) status(statusW)
+//         = 14 + barW + statusW  →  barW + statusW = w - 14
+function buildLeftLine(id: number, s: ProgressState, selected: boolean, w: number): string {
+  const avail   = w - 14;
+  const barW    = Math.max(6, Math.floor(avail * 0.45));
+  const statusW = avail - barW;
+
+  const cursor  = selected ? `${c.bold}${c.cyan}▶${c.reset}` : " ";
+  const idCell  = cell(`#${id}`, 3, selected ? c.bold + c.white : c.dim);
+  const b       = renderBar(s.current, s.total, s.status, barW);
+  const pct     = s.total ? Math.round((s.current / s.total) * 100) : 0;
+  const pctCell = cell(`${pct}%`, 4, selected ? c.white : c.dim);
+  const stCell  = cell(statusText(s), statusW, statusColor(s));
+
+  return `${cursor} ${idCell} [${b}] ${pctCell} ${stCell}`;
+}
+
+// Right panel: one answer line of exactly `w` visible chars
+// Layout: label(labelW) + "  →  "(5) + value(valueW)  →  labelW + valueW = w - 5
+function buildAnswerLine(label: string, value: string, w: number): string {
+  const labelW = clamp(Math.floor(w * 0.42), 8, 34);
+  const valueW = w - labelW - 5;
+
+  const lPart = cell(label, labelW, c.dim);
+  const vPart = cell(value, valueW, valueColor(value));
+  return `${lPart}  →  ${vPart}`;
+}
+
+// ── Border helpers (plain text, no ANSI) ──────────────────────────────────
+
+function topBorderSegment(title: string, width: number): string {
+  const prefix = `── ${title} `;
+  if (prefix.length >= width) return "─".repeat(width);
+  return prefix + "─".repeat(width - prefix.length);
+}
+
+// ── TUI ───────────────────────────────────────────────────────────────────
+
+export class TUI {
+  private progress: Map<number, ProgressState> = new Map();
+  private answers:  Map<number, Answer[]>       = new Map();
+  private selected    = 1;
+  private doneMessage: { done: number; failed: number; total: number } | null = null;
+  private readonly count:      number;
+  private readonly submitForm: boolean;
+
+  constructor(count: number, submitForm: boolean) {
+    this.count      = count;
+    this.submitForm = submitForm;
+    for (let i = 1; i <= count; i++) {
+      this.progress.set(i, { current: 0, total: 0, status: "waiting", label: "" });
+      this.answers.set(i, []);
+    }
+  }
+
+  updateProgress(id: number, patch: Partial<ProgressState>) {
+    Object.assign(this.progress.get(id)!, patch);
+    this.render();
+  }
+
+  addAnswer(id: number, label: string, value: string) {
+    this.answers.get(id)!.push({ label, value });
+    this.render();
+  }
+
+  start() {
+    process.stdout.write(`${ESC}[?25l${ESC}[2J`);
+    process.stdout.on("resize", () => this.render());
+
+    if (process.stdin.isTTY) {
+      process.stdin.setRawMode(true);
+      process.stdin.resume();
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", (key: string) => {
+        if (key === "\x03" || key === "q")           { this.stop(); process.exit(0); }
+        if (key === `${ESC}[A` || key === "k")       { this.selected = Math.max(1, this.selected - 1); this.render(); }
+        if (key === `${ESC}[B` || key === "j")       { this.selected = Math.min(this.count, this.selected + 1); this.render(); }
+      });
+    }
+  }
+
+  stop() {
+    process.stdout.write(`${ESC}[?25h${ESC}[0m${ESC}[2J${ESC}[H`);
+    if (process.stdin.isTTY) { process.stdin.setRawMode(false); process.stdin.pause(); }
+  }
+
+  setDone(summary: { done: number; failed: number; total: number }) {
+    this.doneMessage = summary;
+    this.render();
+  }
+
+  summary() {
+    const states = [...this.progress.values()];
+    return {
+      done:   states.filter(s => s.status === "done" || s.status === "submitted").length,
+      failed: states.filter(s => s.status === "failed").length,
+      total:  this.count,
+    };
+  }
+
+  // ── Layout ──────────────────────────────────────────────────────────────
+
+  private get cols(): number { return process.stdout.columns ?? 80; }
+  private get rows(): number { return process.stdout.rows    ?? 24; }
+
+  // Inner content widths. Borders use: │ leftW │ rightW │  → 3 extra cols
+  private get leftW():  number { return clamp(Math.floor(this.cols * 0.35), 28, 46); }
+  private get rightW(): number { return this.cols - this.leftW - 3; }
+  private get bodyH():  number { return this.rows - 3; } // top border + bottom border + status bar
+
+  // ── Render ───────────────────────────────────────────────────────────────
+
+  private render() {
+    const { leftW, rightW, bodyH } = this;
+
+    // Left panel lines
+    const leftLines = Array.from({ length: this.count }, (_, i) =>
+      buildLeftLine(i + 1, this.progress.get(i + 1)!, i + 1 === this.selected, leftW)
+    );
+
+    // Right panel lines
+    const answers   = this.answers.get(this.selected) ?? [];
+    const rightLines = answers.map(a => buildAnswerLine(a.label, a.value, rightW));
+
+    // Scroll: keep selected visible in left, auto-scroll right to latest
+    const lScroll = clamp(this.selected - 1 - Math.floor(bodyH / 2), 0, Math.max(0, this.count - bodyH));
+    const rScroll = Math.max(0, rightLines.length - bodyH);
+
+    // Right panel header title (plain text)
+    const sel      = this.progress.get(this.selected)!;
+    const pct      = sel.total ? Math.round((sel.current / sel.total) * 100) : 0;
+    const rTitle   = `#${this.selected}  ${pct}%  (${sel.current}/${sel.total})`;
+
+    // Mode string (plain text for border, colored for status bar)
+    const modePlain   = this.submitForm ? "SUBMIT: on" : "SUBMIT: off";
+    const modeColored = this.submitForm ? `${c.green}SUBMIT: on${c.reset}` : `${c.yellow}SUBMIT: off${c.reset}`;
+
+    const out: string[] = [];
+
+    // ── Top border ────────────────────────────────────────────────────────
+    out.push(
+      `┌${c.dim}${topBorderSegment("Submissions", leftW)}${c.reset}` +
+      `┬${c.dim}${topBorderSegment(rTitle, rightW)}${c.reset}┐`
+    );
+
+    // ── Body rows ─────────────────────────────────────────────────────────
+    for (let row = 0; row < bodyH; row++) {
+      const l = leftLines[row + lScroll]  ?? " ".repeat(leftW);
+      const r = rightLines[row + rScroll] ?? " ".repeat(rightW);
+      out.push(`│${l}│${r}│`);
+    }
+
+    // ── Bottom border ─────────────────────────────────────────────────────
+    out.push(`└${"─".repeat(leftW)}┴${"─".repeat(rightW)}┘`);
+
+    // ── Status bar ────────────────────────────────────────────────────────
+    const hints = `${c.dim}↑↓ / jk  navigate    q  quit${c.reset}`;
+    const doneStr = this.doneMessage
+      ? `  ${c.bold}done${c.reset} ${c.green}${this.doneMessage.done}${c.reset}/${this.doneMessage.total}` +
+        (this.doneMessage.failed > 0 ? `  ${c.red}failed: ${this.doneMessage.failed}${c.reset}` : "")
+      : "";
+    out.push(` ${modeColored}${doneStr}   ${hints}`);
+
+    process.stdout.write(`${ESC}[H${out.join("\n")}`);
+  }
+}
