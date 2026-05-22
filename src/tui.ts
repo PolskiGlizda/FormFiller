@@ -3,6 +3,10 @@ type ProgressState = { current: number; total: number; status: Status; label: st
 type Answer        = { label: string; value: string };
 
 const ESC = "\x1b";
+
+function stripAnsi(s: string): string {
+  return s.replace(/\x1b\[[0-9;]*m/g, "");
+}
 const c = {
   reset:       `${ESC}[0m`,
   bold:        `${ESC}[1m`,
@@ -122,6 +126,7 @@ export class TUI {
   private answers:  Map<number, Answer[]>       = new Map();
   private selected    = 1;
   private doneMessage: { done: number; failed: number; total: number } | null = null;
+  private banner:      string | null = null;
   private readonly count:      number;
   private readonly submitForm: boolean;
 
@@ -163,6 +168,11 @@ export class TUI {
   stop() {
     process.stdout.write(`${ESC}[?25h${ESC}[0m${ESC}[2J${ESC}[H`);
     if (process.stdin.isTTY) { process.stdin.setRawMode(false); process.stdin.pause(); }
+  }
+
+  setBanner(msg: string | null) {
+    this.banner = msg;
+    this.render();
   }
 
   setDone(summary: { done: number; failed: number; total: number }) {
@@ -233,6 +243,13 @@ export class TUI {
 
     // ── Bottom border ─────────────────────────────────────────────────────
     out.push(`└${"─".repeat(leftW)}┴${"─".repeat(rightW)}┘`);
+
+    // ── Banner (shown during structure discovery) ─────────────────────────
+    if (this.banner) {
+      const msg = `${c.bold}${c.cyan}${this.banner}${c.reset}`;
+      const pad = Math.max(0, Math.floor((this.cols - stripAnsi(msg).length) / 2));
+      out.push(" ".repeat(pad) + msg);
+    }
 
     // ── Status bar ────────────────────────────────────────────────────────
     const hints = `${c.dim}↑↓ / jk  navigate    q  quit${c.reset}`;
