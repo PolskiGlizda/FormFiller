@@ -124,11 +124,14 @@ function topBorderSegment(title: string, width: number): string {
 export class TUI {
   private progress: Map<number, ProgressState> = new Map();
   private answers:  Map<number, Answer[]>       = new Map();
-  private selected    = 1;
+  private selected      = 1;
+  private rManualPos:   number | null = null; // null = auto-scroll to bottom
   private doneMessage: { done: number; failed: number; total: number } | null = null;
   private banner:      string | null = null;
   private readonly count:      number;
   private readonly submitForm: boolean;
+  private _dirty = false;
+  private _frame: ReturnType<typeof setInterval> | null = null;
 
   constructor(count: number, submitForm: boolean) {
     this.count      = count;
@@ -141,43 +144,75 @@ export class TUI {
 
   updateProgress(id: number, patch: Partial<ProgressState>) {
     Object.assign(this.progress.get(id)!, patch);
-    this.render();
+    this._dirty = true;
   }
 
   addAnswer(id: number, label: string, value: string) {
     this.answers.get(id)!.push({ label, value });
-    this.render();
+    this._dirty = true;
   }
 
   start() {
     process.stdout.write(`${ESC}[?25l${ESC}[2J`);
     process.stdout.on("resize", () => this.render());
 
+    // Render loop: coalesces rapid state updates into at most 60fps, keeping the
+    // event loop free to process stdin between frames.
+    this._frame = setInterval(() => {
+      if (this._dirty) { this._dirty = false; this.render(); }
+    }, 16);
+
     if (process.stdin.isTTY) {
       process.stdin.setRawMode(true);
       process.stdin.resume();
       process.stdin.setEncoding("utf8");
       process.stdin.on("data", (key: string) => {
-        if (key === "\x03" || key === "q")           { this.stop(); process.exit(0); }
-        if (key === `${ESC}[A` || key === "k")       { this.selected = Math.max(1, this.selected - 1); this.render(); }
-        if (key === `${ESC}[B` || key === "j")       { this.selected = Math.min(this.count, this.selected + 1); this.render(); }
+        if (key === "\x03" || key === "q") { this.stop(); process.exit(0); }
+
+        if (key === `${ESC}[A` || key === "k") {
+          this.selected = Math.max(1, this.selected - 1);
+          this.rManualPos = null;
+          this.render();
+        }
+        if (key === `${ESC}[B` || key === "j") {
+          this.selected = Math.min(this.count, this.selected + 1);
+          this.rManualPos = null;
+          this.render();
+        }
+
+        // Right panel scroll
+        if (key === "[" || key === `${ESC}[5~`) {  // [ or Page Up
+          const maxR = Math.max(0, (this.answers.get(this.selected)?.length ?? 0) - this.bodyH);
+          const cur  = this.rManualPos ?? maxR;
+          this.rManualPos = Math.max(0, cur - 1);
+          this.render();
+        }
+        if (key === "]" || key === `${ESC}[6~`) {  // ] or Page Down
+          if (this.rManualPos !== null) {
+            const maxR = Math.max(0, (this.answers.get(this.selected)?.length ?? 0) - this.bodyH);
+            const next = this.rManualPos + 1;
+            this.rManualPos = next >= maxR ? null : next;
+          }
+          this.render();
+        }
       });
     }
   }
 
   stop() {
+    if (this._frame) { clearInterval(this._frame); this._frame = null; }
     process.stdout.write(`${ESC}[?25h${ESC}[0m${ESC}[2J${ESC}[H`);
     if (process.stdin.isTTY) { process.stdin.setRawMode(false); process.stdin.pause(); }
   }
 
   setBanner(msg: string | null) {
     this.banner = msg;
-    this.render();
+    this._dirty = true;
   }
 
   setDone(summary: { done: number; failed: number; total: number }) {
     this.doneMessage = summary;
-    this.render();
+    this._dirty = true;
   }
 
   summary() {
@@ -213,17 +248,16 @@ export class TUI {
     const answers   = this.answers.get(this.selected) ?? [];
     const rightLines = answers.map(a => buildAnswerLine(a.label, a.value, rightW));
 
-    // Scroll: keep selected visible in left, auto-scroll right to latest
-    const lScroll = clamp(this.selected - 1 - Math.floor(bodyH / 2), 0, Math.max(0, this.count - bodyH));
-    const rScroll = Math.max(0, rightLines.length - bodyH);
+    // Scroll: keep selected visible in left; right panel honours manual position or auto-scrolls to bottom
+    const lScroll   = clamp(this.selected - 1 - Math.floor(bodyH / 2), 0, Math.max(0, this.count - bodyH));
+    const maxRScroll = Math.max(0, rightLines.length - bodyH);
+    const rScroll   = this.rManualPos !== null ? clamp(this.rManualPos, 0, maxRScroll) : maxRScroll;
 
     // Right panel header title (plain text)
     const sel      = this.progress.get(this.selected)!;
     const pct      = sel.total ? Math.round((sel.current / sel.total) * 100) : 0;
     const rTitle   = `#${this.selected}  ${pct}%  (${sel.current}/${sel.total})`;
 
-    // Mode string (plain text for border, colored for status bar)
-    const modePlain   = this.submitForm ? "SUBMIT: on" : "SUBMIT: off";
     const modeColored = this.submitForm ? `${c.green}SUBMIT: on${c.reset}` : `${c.yellow}SUBMIT: off${c.reset}`;
 
     const out: string[] = [];
@@ -252,7 +286,8 @@ export class TUI {
     }
 
     // ── Status bar ────────────────────────────────────────────────────────
-    const hints = `${c.dim}↑↓ / jk  navigate    q  quit${c.reset}`;
+    const scrollIndicator = this.rManualPos !== null ? ` ${c.cyan}↑${c.reset}${c.dim} more` : "";
+    const hints = `${c.dim}↑↓/jk  submissions    [/]  scroll answers    q  quit${c.reset}${scrollIndicator}`;
     const doneStr = this.doneMessage
       ? `  ${c.bold}done${c.reset} ${c.green}${this.doneMessage.done}${c.reset}/${this.doneMessage.total}` +
         (this.doneMessage.failed > 0 ? `  ${c.red}failed: ${this.doneMessage.failed}${c.reset}` : "")
