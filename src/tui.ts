@@ -134,7 +134,8 @@ export class TUI {
   private readonly submitForm: boolean;
   private _dirty    = false;
   private _frame:   ReturnType<typeof setInterval> | null = null;
-  private _onRetry: ((ids: number[]) => void) | null = null;
+  private _onRetry:  ((ids: number[]) => void) | null = null;
+  private _onRepeat: (() => void) | null = null;
   private _onExport: ((data: ExportEntry[]) => Promise<string>) | null = null;
 
   constructor(count: number, submitForm: boolean) {
@@ -163,6 +164,10 @@ export class TUI {
 
   setRetryCallback(cb: (ids: number[]) => void) {
     this._onRetry = cb;
+  }
+
+  setRepeatCallback(cb: () => void) {
+    this._onRepeat = cb;
   }
 
   setExportCallback(cb: (data: ExportEntry[]) => Promise<string>) {
@@ -214,6 +219,9 @@ export class TUI {
               setTimeout(() => this.setBanner(null), 3000);
             });
         }
+
+        // Repeat — run a full new batch
+        if (key === "r") this._onRepeat?.();
 
         // Retry failed submissions
         if (key === "R") {
@@ -332,7 +340,7 @@ export class TUI {
     const hasFailed = [...this.progress.values()].some(s => s.status === "failed");
     const retryHint = hasFailed ? `    ${c.brightRed}R${c.reset}${c.dim}  retry failed` : "";
     const scrollIndicator = this.rManualPos !== null ? `    ${c.cyan}↑${c.reset}${c.dim} more answers` : "";
-    const hints = `${c.dim}↑↓/jk  submissions    [/]  scroll answers    s  export    q  quit${c.reset}${retryHint}${scrollIndicator}`;
+    const hints = `${c.dim}↑↓/jk  submissions    [/]  scroll answers    s  export    r  repeat    q  quit${c.reset}${retryHint}${scrollIndicator}`;
     const doneStr = this.doneMessage
       ? `  ${c.bold}done${c.reset} ${c.green}${this.doneMessage.done}${c.reset}/${this.doneMessage.total}` +
         (this.doneMessage.failed > 0 ? `  ${c.red}failed: ${this.doneMessage.failed}${c.reset}` : "")

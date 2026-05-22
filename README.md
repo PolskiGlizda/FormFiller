@@ -73,10 +73,13 @@ bun start
 | `[` / `PgUp` | Scroll answer list up |
 | `]` / `PgDn` | Scroll answer list down |
 | `s` | Export all answers to a JSON file |
+| `r` | Run a new batch of N submissions |
 | `R` | Retry all failed submissions |
 | `q` / `Ctrl+C` | Quit |
 
 The left panel lists all submissions and their progress. The right panel shows the answers generated for the selected submission — scroll it with `[`/`]` to review the full list. The TUI stays open after all submissions complete so you can review answers before exiting.
+
+Pressing `r` resets all submission slots and starts a fresh batch of N, clearing previous answers and progress.
 
 When one or more submissions fail, `R  retry failed` appears in the status bar. Pressing `R` re-runs only the failed ones concurrently, clearing their previous answers and starting fresh.
 

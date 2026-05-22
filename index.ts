@@ -50,6 +50,12 @@ tui.setExportCallback(async (data: ExportEntry[]) => {
   return filename;
 });
 
+tui.setRepeatCallback(() => {
+  tui.setDone(null);
+  Promise.allSettled(Array.from({ length: submissions }, (_, i) => runSubmission(i + 1)))
+    .then(() => tui.setDone(tui.summary()));
+});
+
 tui.setRetryCallback((ids) => {
   tui.setDone(null);
   Promise.allSettled(ids.map(id => runSubmission(id)))
