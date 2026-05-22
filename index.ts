@@ -1,5 +1,6 @@
 import { buildFormStructure, submitForm } from "./src/filler";
 import { TUI } from "./src/tui";
+import type { ExportEntry } from "./src/tui";
 
 const submissions = Number(process.env.SUBMISSIONS ?? 1);
 const submitForms = process.env.SUBMIT_FORM === "true";
@@ -29,6 +30,13 @@ function runSubmission(id: number) {
       throw Object.assign(e, { index: id });
     });
 }
+
+tui.setExportCallback(async (data: ExportEntry[]) => {
+  const ts       = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const filename = `formfiller-${ts}.json`;
+  await Bun.write(filename, JSON.stringify(data, null, 2));
+  return filename;
+});
 
 tui.setRetryCallback((ids) => {
   tui.setDone(null);
