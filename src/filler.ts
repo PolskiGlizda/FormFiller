@@ -31,7 +31,7 @@ function randomTime(): string {
 
 type FieldKind = "radio" | "checkbox" | "dropdown" | "date" | "time" | "textarea" | "text";
 
-type FieldStructure = {
+export type FieldStructure = {
   entryId: string;
   label:   string;
   kind:    FieldKind;
@@ -105,7 +105,61 @@ export async function buildFormStructure(url: string): Promise<FormStructure> {
 
 // ── Fast submission via direct HTTP POST (no browser) ─────────────────────
 
-function randomValue(field: FieldStructure): string {
+export type ConfigOverrides  = Record<string, string[]>; // config.json shape: label-key → values
+export type ResolvedOverrides = Record<string, string[]>; // entryId → values, resolved at startup
+
+async function readline(question: string): Promise<string> {
+  const { createInterface } = await import("node:readline");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  return new Promise(resolve => rl.question(question, a => { rl.close(); resolve(a.trim()); }));
+}
+
+export async function resolveOverrides(
+  config: ConfigOverrides,
+  fields: FieldStructure[],
+): Promise<ResolvedOverrides> {
+  const resolved: ResolvedOverrides = {};
+
+  for (const [key, values] of Object.entries(config)) {
+    const matches = fields.filter(f => f.label.toLowerCase().includes(key.toLowerCase()));
+
+    if (matches.length === 0) {
+      console.warn(`config: key "${key}" matched no fields — skipping`);
+      continue;
+    }
+
+    if (matches.length === 1) {
+      resolved[matches[0].entryId] = values;
+      continue;
+    }
+
+    // Ambiguous — let the user pick
+    console.log(`\nConfig key "${key}" matches ${matches.length} fields:`);
+    matches.forEach((f, i) => console.log(`  ${i + 1}. ${f.label}`));
+
+    const raw = await readline(`  Apply to which? (comma-separated numbers or "all"): `);
+    const selected = raw.toLowerCase() === "all"
+      ? matches
+      : raw.split(",")
+          .map(s => parseInt(s.trim(), 10) - 1)
+          .filter(n => Number.isFinite(n) && n >= 0 && n < matches.length)
+          .map(n => matches[n]);
+
+    if (selected.length === 0) {
+      console.warn(`  No valid selection — skipping "${key}"`);
+      continue;
+    }
+
+    for (const field of selected) resolved[field.entryId] = values;
+  }
+
+  return resolved;
+}
+
+function randomValue(field: FieldStructure, overrides: ResolvedOverrides): string {
+  const override = overrides[field.entryId];
+  if (override) return pickRandom(override);
+
   switch (field.kind) {
     case "radio":
     case "dropdown": return pickRandom(field.options);
@@ -122,6 +176,7 @@ function randomValue(field: FieldStructure): string {
 export async function submitForm(
   structure:   FormStructure,
   doSubmit:    boolean,
+  overrides:   ResolvedOverrides,
   onProgress?: ProgressCallback,
   onAnswer?:   AnswerCallback,
 ): Promise<void> {
@@ -134,7 +189,7 @@ export async function submitForm(
 
   for (let i = 0; i < total; i++) {
     const field = fields[i];
-    const value = randomValue(field);
+    const value = randomValue(field, overrides);
 
     if (field.kind === "checkbox") {
       for (const v of value.split(", ")) body.append(field.entryId, v);

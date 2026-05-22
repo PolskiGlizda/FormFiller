@@ -2,6 +2,8 @@ type Status = "waiting" | "filling" | "done" | "submitted" | "failed";
 type ProgressState = { current: number; total: number; status: Status; label: string };
 type Answer        = { label: string; value: string };
 
+export type ExportEntry = { id: number; status: Status; answers: Answer[] };
+
 const ESC = "\x1b";
 
 function stripAnsi(s: string): string {
@@ -130,8 +132,11 @@ export class TUI {
   private banner:      string | null = null;
   private readonly count:      number;
   private readonly submitForm: boolean;
-  private _dirty = false;
-  private _frame: ReturnType<typeof setInterval> | null = null;
+  private _dirty    = false;
+  private _frame:   ReturnType<typeof setInterval> | null = null;
+  private _onRetry:  ((ids: number[]) => void) | null = null;
+  private _onRepeat: (() => void) | null = null;
+  private _onExport: ((data: ExportEntry[]) => Promise<string>) | null = null;
 
   constructor(count: number, submitForm: boolean) {
     this.count      = count;
@@ -150,6 +155,23 @@ export class TUI {
   addAnswer(id: number, label: string, value: string) {
     this.answers.get(id)!.push({ label, value });
     this._dirty = true;
+  }
+
+  clearAnswers(id: number) {
+    this.answers.set(id, []);
+    this._dirty = true;
+  }
+
+  setRetryCallback(cb: (ids: number[]) => void) {
+    this._onRetry = cb;
+  }
+
+  setRepeatCallback(cb: () => void) {
+    this._onRepeat = cb;
+  }
+
+  setExportCallback(cb: (data: ExportEntry[]) => Promise<string>) {
+    this._onExport = cb;
   }
 
   start() {
@@ -178,6 +200,35 @@ export class TUI {
           this.selected = Math.min(this.count, this.selected + 1);
           this.rManualPos = null;
           this.render();
+        }
+
+        // Export all answers to a file
+        if (key === "s" && this._onExport) {
+          const data: ExportEntry[] = Array.from({ length: this.count }, (_, i) => ({
+            id:      i + 1,
+            status:  this.progress.get(i + 1)!.status,
+            answers: [...this.answers.get(i + 1)!],
+          }));
+          this._onExport(data)
+            .then(filename => {
+              this.setBanner(`Saved → ${filename}`);
+              setTimeout(() => this.setBanner(null), 3000);
+            })
+            .catch(() => {
+              this.setBanner("Export failed");
+              setTimeout(() => this.setBanner(null), 3000);
+            });
+        }
+
+        // Repeat — run a full new batch
+        if (key === "r") this._onRepeat?.();
+
+        // Retry failed submissions
+        if (key === "R") {
+          const failedIds = [...this.progress.entries()]
+            .filter(([, s]) => s.status === "failed")
+            .map(([id]) => id);
+          if (failedIds.length > 0) this._onRetry?.(failedIds);
         }
 
         // Right panel scroll
@@ -210,7 +261,7 @@ export class TUI {
     this._dirty = true;
   }
 
-  setDone(summary: { done: number; failed: number; total: number }) {
+  setDone(summary: { done: number; failed: number; total: number } | null) {
     this.doneMessage = summary;
     this._dirty = true;
   }
@@ -286,8 +337,10 @@ export class TUI {
     }
 
     // ── Status bar ────────────────────────────────────────────────────────
-    const scrollIndicator = this.rManualPos !== null ? ` ${c.cyan}↑${c.reset}${c.dim} more` : "";
-    const hints = `${c.dim}↑↓/jk  submissions    [/]  scroll answers    q  quit${c.reset}${scrollIndicator}`;
+    const hasFailed = [...this.progress.values()].some(s => s.status === "failed");
+    const retryHint = hasFailed ? `    ${c.brightRed}R${c.reset}${c.dim}  retry failed` : "";
+    const scrollIndicator = this.rManualPos !== null ? `    ${c.cyan}↑${c.reset}${c.dim} more answers` : "";
+    const hints = `${c.dim}↑↓/jk  submissions    [/]  scroll answers    s  export    r  repeat    q  quit${c.reset}${retryHint}${scrollIndicator}`;
     const doneStr = this.doneMessage
       ? `  ${c.bold}done${c.reset} ${c.green}${this.doneMessage.done}${c.reset}/${this.doneMessage.total}` +
         (this.doneMessage.failed > 0 ? `  ${c.red}failed: ${this.doneMessage.failed}${c.reset}` : "")
