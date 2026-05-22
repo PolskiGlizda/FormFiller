@@ -1,5 +1,4 @@
 import { chromium } from "playwright";
-import type { Page, Locator } from "playwright";
 import type { FormConfig } from "./types";
 
 // ── Random value generators ───────────────────────────────────────────────
@@ -19,123 +18,148 @@ function randomText(label: string): string {
 
 function randomDate(): string {
   const y = 2020 + Math.floor(Math.random() * 5);
-  const m = String(1  + Math.floor(Math.random() * 12)).padStart(2, "0");
-  const d = String(1  + Math.floor(Math.random() * 28)).padStart(2, "0");
+  const m = String(1 + Math.floor(Math.random() * 12)).padStart(2, "0");
+  const d = String(1 + Math.floor(Math.random() * 28)).padStart(2, "0");
   return `${y}-${m}-${d}`;
 }
 
 function randomTime(): string {
-  const h = String(Math.floor(Math.random() * 24)).padStart(2, "0");
-  const m = String(Math.floor(Math.random() * 60)).padStart(2, "0");
-  return `${h}:${m}`;
+  return `${String(Math.floor(Math.random() * 24)).padStart(2, "0")}:${String(Math.floor(Math.random() * 60)).padStart(2, "0")}`;
 }
 
-// ── Field detection + filling ─────────────────────────────────────────────
+// ── Types ─────────────────────────────────────────────────────────────────
 
-async function getLabel(container: Locator): Promise<string> {
-  const raw = await container.locator("[role=heading]").first().textContent() ?? "";
-  return raw.replace(/\s+/g, " ").trim().replace(/\s*\*\s*$/, "");
-}
+type FieldKind = "radio" | "checkbox" | "dropdown" | "date" | "time" | "textarea" | "text";
 
-async function fillContainer(page: Page, container: Locator): Promise<{ label: string; value: string }> {
-  const label = await getLabel(container);
+type FieldStructure = {
+  entryId: string;
+  label:   string;
+  kind:    FieldKind;
+  options: string[];
+};
 
-  // Radio
-  if (await container.locator("[role=radio]").count() > 0) {
-    const opts = await container.locator("[role=radio]").all();
-    const labels = (await Promise.all(opts.map(o => o.getAttribute("aria-label")))).filter(Boolean) as string[];
-    const value = pickRandom(labels);
-    await container.locator(`[role=radio][aria-label="${value}"]`).click();
-    return { label, value };
-  }
-
-  // Checkbox
-  if (await container.locator("[role=checkbox]").count() > 0) {
-    const opts = await container.locator("[role=checkbox]").all();
-    const labels = (await Promise.all(opts.map(o => o.getAttribute("aria-label")))).filter(Boolean) as string[];
-    const count = Math.ceil(Math.random() * labels.length);
-    const chosen = labels.sort(() => Math.random() - 0.5).slice(0, count);
-    for (const val of chosen)
-      await container.locator(`[role=checkbox][aria-label="${val}"]`).click();
-    return { label, value: chosen.join(", ") };
-  }
-
-  // Dropdown
-  if (await container.locator("[role=listbox]").count() > 0) {
-    await container.locator("[role=listbox]").click();
-    const opts = await page.locator("[role=option]").all();
-    const texts = (await Promise.all(opts.map(o => o.textContent()))).map(t => t?.trim()).filter(Boolean) as string[];
-    const value = pickRandom(texts);
-    await page.locator("[role=option]", { hasText: value }).first().click();
-    return { label, value };
-  }
-
-  // Date
-  if (await container.locator("input[type=date]").count() > 0) {
-    const value = randomDate();
-    await container.locator("input[type=date]").fill(value);
-    return { label, value };
-  }
-
-  // Time
-  if (await container.locator("input[type=time]").count() > 0) {
-    const value = randomTime();
-    await container.locator("input[type=time]").fill(value);
-    return { label, value };
-  }
-
-  // Text / textarea
-  const input = container.locator("input[type=text], input:not([type]), textarea").first();
-  const value = randomText(label);
-  await input.fill(value);
-  return { label, value };
-}
-
-async function getQuestionContainers(page: Page): Promise<Locator[]> {
-  return page
-    .locator("[role=listitem]")
-    .filter({
-      has: page.locator(
-        "[role=radio], [role=checkbox], [role=listbox], input[type=text], input[type=date], input[type=time], textarea, input:not([type])"
-      ),
-    })
-    .all();
-}
-
-// ── Public API ────────────────────────────────────────────────────────────
+export type FormStructure = {
+  responseUrl: string;
+  fields:      FieldStructure[];
+};
 
 type ProgressCallback = (current: number, total: number, label: string) => void;
 type AnswerCallback   = (label: string, value: string) => void;
 
-export async function fillForm(
-  config: FormConfig,
-  onProgress?: ProgressCallback,
-  onAnswer?: AnswerCallback,
-): Promise<void> {
-  const browser = await chromium.launch({ headless: config.headless });
+// ── Form structure discovery via FB_PUBLIC_LOAD_DATA_ ────────────────────
+// Google Forms embeds all field data (entry IDs, types, options) in a
+// global variable before any JS runs. Parsing it is much more reliable than
+// filling the form and intercepting the POST.
+
+export async function buildFormStructure(url: string): Promise<FormStructure> {
+  const browser = await chromium.launch({ headless: true });
   const page    = await browser.newPage();
 
+  await page.route(/\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|mp4|mp3)(\?.*)?$/i, r => r.abort());
+
   try {
-    await page.goto(config.url, { waitUntil: "networkidle" });
+    await page.goto(url, { waitUntil: "load" });
 
-    const containers = await getQuestionContainers(page);
-    const total      = containers.length;
+    const fields = await page.evaluate((): FieldStructure[] => {
+      const data = (window as any).FB_PUBLIC_LOAD_DATA_;
+      if (!data) throw new Error("FB_PUBLIC_LOAD_DATA_ not found");
 
-    onProgress?.(0, total, "");
+      const questionList: any[] = data[1][1];
 
-    for (let i = 0; i < total; i++) {
-      const { label, value } = await fillContainer(page, containers[i]);
-      onProgress?.(i + 1, total, label);
-      onAnswer?.(label, value);
-    }
+      // Google Forms type codes
+      // 0 = short answer, 1 = paragraph, 2 = multiple choice (radio),
+      // 3 = dropdown, 4 = checkboxes, 9 = date, 10 = time
+      const KIND_MAP: Record<number, string> = {
+        0: "text", 1: "textarea", 2: "radio", 3: "dropdown", 4: "checkbox", 9: "date", 10: "time",
+      };
 
-    if (config.submitForm) {
-      await page.locator("[role=button]", { hasText: /prześlij|wyślij|submit/i }).click();
-      await page.waitForURL(/\/formResponse/, { timeout: 5000 });
-    } else {
-      await page.waitForTimeout(1000);
-    }
+      return questionList
+        .filter(q => Array.isArray(q) && typeof q[0] === "number" && q[0] > 0)
+        .map(q => {
+          const entryId = "entry." + q[0];
+          const label   = String(q[1] ?? "").replace(/\s+/g, " ").trim();
+
+          // Sub-item [0] holds the input config: [typeCode, choices, ...]
+          const inputCfg  = Array.isArray(q[4]) && q[4][0];
+          const typeCode  = Array.isArray(inputCfg) ? (inputCfg[0] as number) : -1;
+          const rawChoices = Array.isArray(inputCfg) ? inputCfg[1] : null;
+
+          const options: string[] = Array.isArray(rawChoices)
+            ? rawChoices.map((c: any) => String(Array.isArray(c) ? c[0] : c)).filter(Boolean)
+            : [];
+
+          const kind = (KIND_MAP[typeCode] ?? (options.length > 0 ? "radio" : "text")) as any;
+
+          return { entryId, label, kind, options };
+        });
+    });
+
+    if (!fields.length) throw new Error("No fields found. Is FORM_URL a valid Google Form?");
+
+    const responseUrl = url.replace(/\/viewform.*$/, "/formResponse");
+    return { responseUrl, fields };
   } finally {
     await browser.close();
+  }
+}
+
+// ── Fast submission via direct HTTP POST (no browser) ─────────────────────
+
+function randomValue(field: FieldStructure): string {
+  switch (field.kind) {
+    case "radio":
+    case "dropdown": return pickRandom(field.options);
+    case "checkbox": {
+      const n = Math.ceil(Math.random() * field.options.length);
+      return [...field.options].sort(() => Math.random() - 0.5).slice(0, n).join(", ");
+    }
+    case "date":     return randomDate();
+    case "time":     return randomTime();
+    default:         return randomText(field.label);
+  }
+}
+
+export async function submitForm(
+  structure:   FormStructure,
+  doSubmit:    boolean,
+  onProgress?: ProgressCallback,
+  onAnswer?:   AnswerCallback,
+): Promise<void> {
+  const { fields, responseUrl } = structure;
+  const total = fields.length;
+
+  onProgress?.(0, total, "");
+
+  const body = new URLSearchParams();
+
+  for (let i = 0; i < total; i++) {
+    const field = fields[i];
+    const value = randomValue(field);
+
+    if (field.kind === "checkbox") {
+      for (const v of value.split(", ")) body.append(field.entryId, v);
+    } else {
+      body.set(field.entryId, value);
+    }
+
+    onProgress?.(i + 1, total, field.label);
+    onAnswer?.(field.label, value);
+  }
+
+  if (doSubmit) {
+    body.set("fvv",         "1");
+    body.set("pageHistory", "0");
+    body.set("fbzx",        String(Math.floor(Math.random() * 1e16)));
+
+    await fetch(responseUrl, {
+      method:  "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Origin":        "https://docs.google.com",
+        "Referer":       responseUrl.replace("formResponse", "viewform"),
+        "User-Agent":    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      },
+      body: body.toString(),
+    });
   }
 }
