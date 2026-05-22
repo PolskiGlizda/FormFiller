@@ -14,23 +14,29 @@ const structure = await buildFormStructure(url);
 tui.setBanner(null);
 
 // Phase 2: submit N times concurrently via plain HTTP POST — no browser at all
-const results = await Promise.allSettled(
-  Array.from({ length: submissions }, (_, i) => {
-    const id = i + 1;
-    tui.updateProgress(id, { status: "filling" });
-    return submitForm(
-      structure,
-      submitForms,
-      (current, total, label) => tui.updateProgress(id, { current, total, label, status: "filling" }),
-      (label, value)          => tui.addAnswer(id, label, value),
-    )
-      .then(() => tui.updateProgress(id, { status: submitForms ? "submitted" : "done" }))
-      .catch(e  => {
-        tui.updateProgress(id, { status: "failed" });
-        throw Object.assign(e, { index: id });
-      });
-  })
-);
+function runSubmission(id: number) {
+  tui.clearAnswers(id);
+  tui.updateProgress(id, { current: 0, total: 0, status: "filling", label: "" });
+  return submitForm(
+    structure,
+    submitForms,
+    (current, total, label) => tui.updateProgress(id, { current, total, label, status: "filling" }),
+    (label, value)          => tui.addAnswer(id, label, value),
+  )
+    .then(() => tui.updateProgress(id, { status: submitForms ? "submitted" : "done" }))
+    .catch(e  => {
+      tui.updateProgress(id, { status: "failed" });
+      throw Object.assign(e, { index: id });
+    });
+}
+
+tui.setRetryCallback((ids) => {
+  tui.setDone(null);
+  Promise.allSettled(ids.map(id => runSubmission(id)))
+    .then(() => tui.setDone(tui.summary()));
+});
+
+await Promise.allSettled(Array.from({ length: submissions }, (_, i) => runSubmission(i + 1)));
 
 tui.setDone(tui.summary());
 

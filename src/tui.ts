@@ -130,8 +130,9 @@ export class TUI {
   private banner:      string | null = null;
   private readonly count:      number;
   private readonly submitForm: boolean;
-  private _dirty = false;
-  private _frame: ReturnType<typeof setInterval> | null = null;
+  private _dirty   = false;
+  private _frame:  ReturnType<typeof setInterval> | null = null;
+  private _onRetry: ((ids: number[]) => void) | null = null;
 
   constructor(count: number, submitForm: boolean) {
     this.count      = count;
@@ -150,6 +151,15 @@ export class TUI {
   addAnswer(id: number, label: string, value: string) {
     this.answers.get(id)!.push({ label, value });
     this._dirty = true;
+  }
+
+  clearAnswers(id: number) {
+    this.answers.set(id, []);
+    this._dirty = true;
+  }
+
+  setRetryCallback(cb: (ids: number[]) => void) {
+    this._onRetry = cb;
   }
 
   start() {
@@ -178,6 +188,14 @@ export class TUI {
           this.selected = Math.min(this.count, this.selected + 1);
           this.rManualPos = null;
           this.render();
+        }
+
+        // Retry failed submissions
+        if (key === "R") {
+          const failedIds = [...this.progress.entries()]
+            .filter(([, s]) => s.status === "failed")
+            .map(([id]) => id);
+          if (failedIds.length > 0) this._onRetry?.(failedIds);
         }
 
         // Right panel scroll
@@ -210,7 +228,7 @@ export class TUI {
     this._dirty = true;
   }
 
-  setDone(summary: { done: number; failed: number; total: number }) {
+  setDone(summary: { done: number; failed: number; total: number } | null) {
     this.doneMessage = summary;
     this._dirty = true;
   }
@@ -286,8 +304,10 @@ export class TUI {
     }
 
     // ── Status bar ────────────────────────────────────────────────────────
-    const scrollIndicator = this.rManualPos !== null ? ` ${c.cyan}↑${c.reset}${c.dim} more` : "";
-    const hints = `${c.dim}↑↓/jk  submissions    [/]  scroll answers    q  quit${c.reset}${scrollIndicator}`;
+    const hasFailed = [...this.progress.values()].some(s => s.status === "failed");
+    const retryHint = hasFailed ? `    ${c.brightRed}R${c.reset}${c.dim}  retry failed` : "";
+    const scrollIndicator = this.rManualPos !== null ? `    ${c.cyan}↑${c.reset}${c.dim} more answers` : "";
+    const hints = `${c.dim}↑↓/jk  submissions    [/]  scroll answers    q  quit${c.reset}${retryHint}${scrollIndicator}`;
     const doneStr = this.doneMessage
       ? `  ${c.bold}done${c.reset} ${c.green}${this.doneMessage.done}${c.reset}/${this.doneMessage.total}` +
         (this.doneMessage.failed > 0 ? `  ${c.red}failed: ${this.doneMessage.failed}${c.reset}` : "")

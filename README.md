@@ -42,17 +42,19 @@ bun start
 |---|---|
 | `↑` / `k` | Select previous submission |
 | `↓` / `j` | Select next submission |
+| `[` / `PgUp` | Scroll answer list up |
+| `]` / `PgDn` | Scroll answer list down |
+| `R` | Retry all failed submissions |
 | `q` / `Ctrl+C` | Quit |
 
-The left panel lists all submissions and their progress. The right panel shows the answers generated for the selected submission. The TUI stays open after all submissions complete so you can review answers before exiting.
+The left panel lists all submissions and their progress. The right panel shows the answers generated for the selected submission — scroll it with `[`/`]` to review the full list. The TUI stays open after all submissions complete so you can review answers before exiting.
+
+When one or more submissions fail, `R retry failed` appears in the status bar. Pressing `R` re-runs only the failed ones concurrently, clearing their previous answers and starting fresh.
 
 ## How it works
 
-For each submission the bot:
+1. Opens a headless Chromium browser once and reads the form's embedded `FB_PUBLIC_LOAD_DATA_` variable to extract every field's entry ID, type, and options — no form interaction required.
+2. Closes the browser.
+3. Runs N submissions concurrently, each as a direct HTTP POST to the form's `/formResponse` endpoint — no browser per submission.
 
-1. Opens a headless Chromium browser and navigates to the form
-2. Auto-detects every question's type (radio, checkbox, dropdown, text, date, time)
-3. Picks a random answer for each field — for selection fields from the options on the page, for text fields based on the label (age, email, etc.)
-4. Submits the form (if `SUBMIT_FORM=true`)
-
-All submissions run concurrently, each in its own browser instance.
+For each submission the bot picks a random answer for every field — for selection fields (radio, checkbox, dropdown) from the detected options, for text fields based on the label (age, email, etc.), and appropriate random values for date and time fields.
