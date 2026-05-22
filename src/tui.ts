@@ -129,6 +129,8 @@ export class TUI {
   private banner:      string | null = null;
   private readonly count:      number;
   private readonly submitForm: boolean;
+  private _dirty = false;
+  private _frame: ReturnType<typeof setInterval> | null = null;
 
   constructor(count: number, submitForm: boolean) {
     this.count      = count;
@@ -141,17 +143,23 @@ export class TUI {
 
   updateProgress(id: number, patch: Partial<ProgressState>) {
     Object.assign(this.progress.get(id)!, patch);
-    this.render();
+    this._dirty = true;
   }
 
   addAnswer(id: number, label: string, value: string) {
     this.answers.get(id)!.push({ label, value });
-    this.render();
+    this._dirty = true;
   }
 
   start() {
     process.stdout.write(`${ESC}[?25l${ESC}[2J`);
     process.stdout.on("resize", () => this.render());
+
+    // Render loop: coalesces rapid state updates into at most 60fps, keeping the
+    // event loop free to process stdin between frames.
+    this._frame = setInterval(() => {
+      if (this._dirty) { this._dirty = false; this.render(); }
+    }, 16);
 
     if (process.stdin.isTTY) {
       process.stdin.setRawMode(true);
@@ -166,18 +174,19 @@ export class TUI {
   }
 
   stop() {
+    if (this._frame) { clearInterval(this._frame); this._frame = null; }
     process.stdout.write(`${ESC}[?25h${ESC}[0m${ESC}[2J${ESC}[H`);
     if (process.stdin.isTTY) { process.stdin.setRawMode(false); process.stdin.pause(); }
   }
 
   setBanner(msg: string | null) {
     this.banner = msg;
-    this.render();
+    this._dirty = true;
   }
 
   setDone(summary: { done: number; failed: number; total: number }) {
     this.doneMessage = summary;
-    this.render();
+    this._dirty = true;
   }
 
   summary() {
