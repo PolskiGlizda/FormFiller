@@ -2,6 +2,8 @@
 
 Automated Google Forms filler with a lazygit-style TUI. Submits any number of concurrent responses with randomly generated answers, auto-detecting all field types directly from the form.
 
+![FormFiller demo](demo.gif)
+
 ## Requirements
 
 - [Bun](https://bun.sh) v1.3+
